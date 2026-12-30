@@ -25,68 +25,91 @@ final class GasFillup {
     }
 }
 
-// MARK: - MPG helpers
+// MARK: - Fuel stats
+
+/// The series the fuel graph can show. Raw values of the first two match the
+/// old "economy"/"spending" setting so the saved choice carries over.
+enum FuelMetric: String, CaseIterable, Identifiable {
+    case mpg = "economy"
+    case totalSpent = "spending"
+    case costPerMile
+    case pricePerGallon
+    case totalGallons
+
+    var id: String { rawValue }
+
+    /// Totals are drawn as a running sum; the others get one point per fill-up.
+    var isCumulative: Bool { self == .totalSpent || self == .totalGallons }
+}
+
+/// One fill-up's contribution to a metric, kept as numerator and denominator so
+/// several can be combined as total ÷ total. That way a few extra clicks of the
+/// pump on one tank are offset by the next tank instead of skewing the average.
+struct FuelEntry: Identifiable {
+    let fillup: GasFillup
+    let amount: Double
+    let per: Double
+
+    var id: PersistentIdentifier { fillup.persistentModelID }
+    var date: Date { fillup.date }
+    var value: Double { amount / per }
+}
+
+extension Collection where Element == FuelEntry {
+    var total: Double { reduce(0) { $0 + $1.amount } }
+
+    /// Total ÷ total, or nil when there's nothing to average.
+    var ratio: Double? {
+        let per = reduce(0) { $0 + $1.per }
+        return per > 0 ? total / per : nil
+    }
+}
+
 extension Vehicle {
-    struct MPGDataPoint: Identifiable {
-        let id = UUID()
-        let date: Date
-        let mpg: Double
+    /// Entries for a metric, oldest first. MPG and cost per mile need the distance since
+    /// the previous fill-up, so they leave out entries marked "skipped previous".
+    func fuelEntries(_ metric: FuelMetric) -> [FuelEntry] {
+        switch metric {
+        case .totalSpent:
+            return fillupsByDate.map { FuelEntry(fillup: $0, amount: $0.totalCost, per: 1) }
+        case .totalGallons:
+            return fillupsByDate.map { FuelEntry(fillup: $0, amount: $0.gallons, per: 1) }
+        case .pricePerGallon:
+            return fillupsByDate
+                .filter { $0.gallons > 0 && $0.totalCost > 0 }
+                .map { FuelEntry(fillup: $0, amount: $0.totalCost, per: $0.gallons) }
+        case .mpg:
+            return tanks
+                .filter { $0.fillup.gallons > 0 }
+                .map { FuelEntry(fillup: $0.fillup, amount: $0.miles, per: $0.fillup.gallons) }
+        case .costPerMile:
+            return tanks
+                .filter { $0.fillup.totalCost > 0 }
+                .map { FuelEntry(fillup: $0.fillup, amount: $0.fillup.totalCost, per: $0.miles) }
+        }
     }
 
-    /// Returns one data point per consecutive fillup pair where the later fillup
-    /// was NOT marked as "skipped previous". Points are sorted by date ascending.
-    var mpgDataPoints: [MPGDataPoint] {
+    private var fillupsByDate: [GasFillup] {
+        gasFillups.sorted { $0.date < $1.date }
+    }
+
+    private var tanks: [(fillup: GasFillup, miles: Double)] {
         let sorted = gasFillups.sorted { $0.mileage < $1.mileage }
-        var points: [MPGDataPoint] = []
-        guard sorted.count >= 2 else { return points }
-        for i in 1..<sorted.count {
-            let curr = sorted[i]
-            guard !curr.skippedPrevious else { continue }
-            let prev = sorted[i - 1]
+        return zip(sorted, sorted.dropFirst()).compactMap { prev, curr in
             let miles = curr.mileage - prev.mileage
-            guard miles > 0, curr.gallons > 0 else { continue }
-            points.append(MPGDataPoint(date: curr.date, mpg: Double(miles) / curr.gallons))
+            guard !curr.skippedPrevious, miles > 0 else { return nil }
+            return (curr, Double(miles))
         }
-        return points
     }
 
-    /// Returns true (improving), false (declining), or nil (not enough data).
-    /// Compares the average of the most recent `window` MPG points against the `window` points before those.
-    func mpgTrend(window: Int) -> Bool? {
-        let points = mpgDataPoints
-        guard points.count >= window * 2 else { return nil }
-        let recent   = Array(points.suffix(window))
-        let previous = Array(points.dropLast(window).suffix(window))
-        let recentAvg   = recent.reduce(0.0)   { $0 + $1.mpg } / Double(window)
-        let previousAvg = previous.reduce(0.0) { $0 + $1.mpg } / Double(window)
-        guard recentAvg != previousAvg else { return nil }
-        return recentAvg > previousAvg
-    }
-
-    func spendingTrend(window: Int) -> Bool? {
-        let sorted = gasFillups.sorted { $0.date < $1.date }
-        guard sorted.count >= window * 2 else { return nil }
-        let recent   = Array(sorted.suffix(window))
-        let previous = Array(sorted.dropLast(window).suffix(window))
-        let recentAvg   = recent.reduce(0.0)   { $0 + $1.totalCost } / Double(window)
-        let previousAvg = previous.reduce(0.0) { $0 + $1.totalCost } / Double(window)
-        guard recentAvg != previousAvg else { return nil }
-        return recentAvg > previousAvg  // true = spending more (up arrow)
-    }
-
-    func averageMPG(window: String) -> Double? {
-        let points = mpgDataPoints
-        guard !points.isEmpty else { return nil }
-        let now = Date()
-        let cutoff: Date
-        switch window {
-        case "3months":  cutoff = Calendar.current.date(byAdding: .month, value: -3,  to: now) ?? now
-        case "12months": cutoff = Calendar.current.date(byAdding: .month, value: -12, to: now) ?? now
-        case "lifetime": cutoff = .distantPast
-        default:         cutoff = Calendar.current.date(byAdding: .month, value: -6,  to: now) ?? now
-        }
-        let filtered = points.filter { $0.date >= cutoff }
-        guard !filtered.isEmpty else { return nil }
-        return filtered.reduce(0.0) { $0 + $1.mpg } / Double(filtered.count)
+    /// True (rising), false (falling), or nil (no change or not enough data), comparing
+    /// the most recent `window` fill-ups against the `window` before those.
+    func fuelTrend(_ metric: FuelMetric, window: Int) -> Bool? {
+        let entries = fuelEntries(metric)
+        guard entries.count >= window * 2,
+              let recent = entries.suffix(window).ratio,
+              let previous = entries.dropLast(window).suffix(window).ratio,
+              recent != previous else { return nil }
+        return recent > previous
     }
 }

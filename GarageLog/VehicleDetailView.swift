@@ -2,7 +2,6 @@ import SwiftUI
 import SwiftData
 import PhotosUI
 import UniformTypeIdentifiers
-import Charts
 
 struct CSVReport: Transferable {
     let name: String
@@ -28,16 +27,13 @@ struct VehicleDetailView: View {
     @AppStorage("isDarkMode") private var isDarkMode: Bool = true
     @AppStorage("gasFillupEnabled") private var gasFillupEnabled: Bool = true
     @AppStorage("showFillupsInLog") private var showFillupsInLog: Bool = false
-    @AppStorage("mpgGraphStyle") private var mpgGraphStyle: String = "line"
-    @AppStorage("mpgAverageWindow") private var mpgAverageWindow: String = "6months"
-    @AppStorage("mpgTrendWindow") private var mpgTrendWindow: Int = 2
-    @AppStorage("fuelViewMode") private var fuelViewMode: String = "economy"
     @AppStorage("pdfIncludeCosts") private var pdfIncludeCosts: Bool = true
 
     @State private var showingAddLog = false
     @State private var showingAddFillup = false
     @State private var logToEdit: MaintenanceLog?
     @State private var fillupToEdit: GasFillup?
+    @State private var fillupSummary: FillupSummary?
     @State private var logToPrepopulate: String?
     @State private var isEditingVehicle = false
     @AppStorage("schedulePreviewCount") private var schedulePreviewCount: Int = 3
@@ -138,36 +134,6 @@ struct VehicleDetailView: View {
         Array(allLogEntries.prefix(3))
     }
     
-    private var mpgWindowCutoff: Date {
-        let now = Date()
-        switch mpgAverageWindow {
-        case "3months":  return Calendar.current.date(byAdding: .month, value: -3,  to: now) ?? now
-        case "12months": return Calendar.current.date(byAdding: .month, value: -12, to: now) ?? now
-        case "lifetime":
-            let earliest = vehicle.mpgDataPoints.min(by: { $0.date < $1.date })?.date
-            return Calendar.current.date(byAdding: .day, value: -30, to: earliest ?? now) ?? now
-        default:         return Calendar.current.date(byAdding: .month, value: -6,  to: now) ?? now
-        }
-    }
-
-    private var mpgWindowLabel: String {
-        switch mpgAverageWindow {
-        case "3months":  return "3-Month"
-        case "12months": return "12-Month"
-        case "lifetime": return "Lifetime"
-        default:         return "6-Month"
-        }
-    }
-
-    private func cycleMPGWindow() {
-        switch mpgAverageWindow {
-        case "3months":  mpgAverageWindow = "6months"
-        case "6months":  mpgAverageWindow = "12months"
-        case "12months": mpgAverageWindow = "lifetime"
-        default:         mpgAverageWindow = "3months"
-        }
-    }
-
     private var vehicleBackupCSV: CSVReport {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
@@ -284,159 +250,7 @@ struct VehicleDetailView: View {
             }
 
             if fillupActiveForVehicle {
-                Section {
-                    Picker("", selection: $fuelViewMode) {
-                        Text("Fuel Economy").tag("economy")
-                        Text("Fuel Spending").tag("spending")
-                    }
-                    .pickerStyle(.segmented)
-
-                    let now = Date()
-                    let cutoff = mpgWindowCutoff
-                    let accentColor = Color.fromName(accentColorName)
-
-                    if fuelViewMode == "economy" {
-                        let allDataPoints = vehicle.mpgDataPoints
-                        if allDataPoints.isEmpty {
-                            Text("Add consecutive gas fill-ups to see your fuel economy here.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            let filteredPoints = allDataPoints.filter { $0.date >= cutoff }
-                            if filteredPoints.isEmpty {
-                                Text("No fill-ups in this window — tap to expand.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .center)
-                                    .padding(.vertical, 20)
-                                    .onTapGesture { cycleMPGWindow() }
-                            } else {
-                                if mpgGraphStyle == "bar" {
-                                    Chart(filteredPoints) { point in
-                                        BarMark(x: .value("Date", point.date, unit: .day),
-                                                y: .value("MPG", point.mpg))
-                                            .foregroundStyle(accentColor)
-                                    }
-                                    .chartXScale(domain: cutoff...now)
-                                    .frame(height: 180)
-                                    .chartXAxis {
-                                        AxisMarks(values: .automatic) { _ in
-                                            AxisGridLine()
-                                            AxisValueLabel(format: .dateTime.month(.abbreviated).day())
-                                        }
-                                    }
-                                    .onTapGesture { cycleMPGWindow() }
-                                } else {
-                                    Chart(filteredPoints) { point in
-                                        LineMark(x: .value("Date", point.date),
-                                                 y: .value("MPG", point.mpg))
-                                            .foregroundStyle(accentColor)
-                                        PointMark(x: .value("Date", point.date),
-                                                  y: .value("MPG", point.mpg))
-                                            .foregroundStyle(accentColor)
-                                    }
-                                    .chartXScale(domain: cutoff...now)
-                                    .frame(height: 180)
-                                    .chartXAxis {
-                                        AxisMarks(values: .automatic) { _ in
-                                            AxisGridLine()
-                                            AxisValueLabel(format: .dateTime.month(.abbreviated).day())
-                                        }
-                                    }
-                                    .onTapGesture { cycleMPGWindow() }
-                                }
-
-                                if let avg = vehicle.averageMPG(window: mpgAverageWindow) {
-                                    HStack(spacing: 0) {
-                                        Text("\(mpgWindowLabel) Average:")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(accentColor)
-                                        Text(" ")
-                                            .font(.system(.subheadline, design: .monospaced))
-                                        HStack(spacing: 0) {
-                                            Text(String(format: "%.1f mpg", avg))
-                                                .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                                                .foregroundStyle(.black)
-                                            Text(" ")
-                                                .font(.system(.subheadline, design: .monospaced))
-                                            let trend = vehicle.mpgTrend(window: mpgTrendWindow)
-                                            Image(systemName: trend == false ? "arrowtriangle.down.circle.fill" : trend == true ? "arrowtriangle.up.circle.fill" : "minus.circle.fill")
-                                                .font(.system(size: 18))
-                                                .foregroundStyle(.white.opacity(trend == nil ? 0.35 : 1.0))
-                                        }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(accentColor.opacity(0.85))
-                                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .center)
-                                }
-                            }
-                        }
-                    } else {
-                        let allFillups = vehicle.gasFillups.sorted { $0.date < $1.date }
-                        if allFillups.isEmpty {
-                            Text("Add gas fill-ups to track your fuel spending here.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            let filteredFillups = allFillups.filter { $0.date >= cutoff }
-                            if filteredFillups.isEmpty {
-                                Text("No fill-ups in this window — tap to expand.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .center)
-                                    .padding(.vertical, 20)
-                                    .onTapGesture { cycleMPGWindow() }
-                            } else {
-                                Chart(filteredFillups) { fillup in
-                                    LineMark(x: .value("Date", fillup.date),
-                                             y: .value("Total Cost ($)", fillup.totalCost))
-                                        .foregroundStyle(accentColor)
-                                    PointMark(x: .value("Date", fillup.date),
-                                              y: .value("Total Cost ($)", fillup.totalCost))
-                                        .foregroundStyle(accentColor)
-                                }
-                                .chartXScale(domain: cutoff...now)
-                                .frame(height: 180)
-                                .chartXAxis {
-                                    AxisMarks(values: .automatic) { _ in
-                                        AxisGridLine()
-                                        AxisValueLabel(format: .dateTime.month(.abbreviated).day())
-                                    }
-                                }
-                                .onTapGesture { cycleMPGWindow() }
-
-                                let totalSpent = filteredFillups.reduce(0.0) { $0 + $1.totalCost }
-                                HStack(spacing: 0) {
-                                    Text("\(mpgWindowLabel) Total:")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(accentColor)
-                                    Text(" ")
-                                        .font(.system(.subheadline, design: .monospaced))
-                                    HStack(spacing: 0) {
-                                        Text(totalSpent, format: .currency(code: "USD"))
-                                            .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                                            .foregroundStyle(.black)
-                                        Text(" ")
-                                            .font(.system(.subheadline, design: .monospaced))
-                                        let spendTrend = vehicle.spendingTrend(window: mpgTrendWindow)
-                                        Image(systemName: spendTrend == false ? "arrowtriangle.down.circle.fill" : spendTrend == true ? "arrowtriangle.up.circle.fill" : "minus.circle.fill")
-                                            .font(.system(size: 18))
-                                            .foregroundStyle(.white.opacity(spendTrend == nil ? 0.35 : 1.0))
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(accentColor.opacity(0.85))
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                                }
-                                .frame(maxWidth: .infinity, alignment: .center)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("Fuel")
-                }
+                FuelChartSection(vehicle: vehicle)
             }
 
             Section("Maintenance Schedule") {
@@ -746,8 +560,9 @@ struct VehicleDetailView: View {
             AddMaintenanceLogView(vehicle: vehicle, initialServiceType: logToPrepopulate)
         }
         .sheet(isPresented: $showingAddFillup) {
-            AddGasFillupView(vehicles: [vehicle])
+            AddGasFillupView(vehicles: [vehicle]) { fillupSummary = $0 }
         }
+        .fillupSummaryBanner($fillupSummary)
         .sheet(item: $logToEdit) { log in
             AddMaintenanceLogView(vehicle: vehicle, editingLog: log)
         }
@@ -1710,6 +1525,8 @@ struct GasFillupRow: View {
 struct AddGasFillupView: View {
     let vehicles: [Vehicle]
     var editingFillup: GasFillup?
+    /// Called after a new fill-up is saved (not after an edit).
+    var onAdded: ((FillupSummary) -> Void)?
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
 
@@ -1723,8 +1540,9 @@ struct AddGasFillupView: View {
     private enum Field: Hashable, CaseIterable { case mileage, gallons, totalCost }
     @FocusState private var focus: Field?
 
-    init(vehicles: [Vehicle], editingFillup: GasFillup? = nil) {
+    init(vehicles: [Vehicle], editingFillup: GasFillup? = nil, onAdded: ((FillupSummary) -> Void)? = nil) {
         self.vehicles = vehicles
+        self.onAdded = onAdded
         self.editingFillup = editingFillup
         if let fillup = editingFillup {
             _selectedVehicle = State(initialValue: fillup.vehicle ?? vehicles.first)
@@ -1863,6 +1681,7 @@ struct AddGasFillupView: View {
                             vehicle.gasFillups.append(fillup)
                             if mileage > vehicle.currentMileage { vehicle.currentMileage = mileage }
                             vehicle.lastModified = Date()
+                            onAdded?(FillupSummary(fillup: fillup, vehicle: vehicle))
                         }
                         try? modelContext.save()
                         dismiss()

@@ -8,6 +8,7 @@ struct ContentView: View {
 
     @State private var showingAddVehicle = false
     @State private var showingAddFillup = false
+    @State private var fillupSummary: FillupSummary?
     @State private var showingReorderSheet = false
     @AppStorage("garageSortType") private var sortType: SortType = .lastModified
     @State private var selectedVehicle: Vehicle?
@@ -36,9 +37,9 @@ struct ContentView: View {
 
     var body: some View {
         #if os(macOS)
-        macBody
+        macBody.fillupSummaryBanner($fillupSummary)
         #else
-        iosBody
+        iosBody.fillupSummaryBanner($fillupSummary)
         #endif
     }
 
@@ -134,7 +135,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showingAddVehicle) { AddVehicleView() }
         .sheet(isPresented: $showingAddFillup) {
-            AddGasFillupView(vehicles: sortedVehicles.filter { !$0.gasFillupDisabled })
+            AddGasFillupView(vehicles: sortedVehicles.filter { !$0.gasFillupDisabled }) { fillupSummary = $0 }
         }
         .sheet(isPresented: $showingReorderSheet) { reorderSheet }
         .onChange(of: sortType) { _, newType in
@@ -242,7 +243,7 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showingAddVehicle) { AddVehicleView() }
             .sheet(isPresented: $showingAddFillup) {
-                AddGasFillupView(vehicles: sortedVehicles.filter { !$0.gasFillupDisabled })
+                AddGasFillupView(vehicles: sortedVehicles.filter { !$0.gasFillupDisabled }) { fillupSummary = $0 }
             }
             .sheet(isPresented: $showingReorderSheet) { reorderSheet }
             .onChange(of: sortType) { _, newType in
